@@ -15,6 +15,7 @@ import { MinecraftSettings } from "./minecraftSettings";
 import { MinecraftConfig, MinecraftStatus } from "@/features/minecraft/minecraftConfig";
 import { SettingsPorter } from "./settingsPorter";
 import { CharacterCards, CharacterQuickSwitch } from "./characterCards";
+import { CoopSettings } from "./coopSettings";
 import { CharactersApi } from "@/features/characters/useCharacters";
 import { ThemeId } from "@/features/theme/theme";
 import { GraphicsSettings } from "./graphicsSettings";
@@ -465,6 +466,7 @@ export const SettingsContent = (props: Props) => {
           {activeTab === "characters" && (
             <>
               <SectionTitle>Character Cards</SectionTitle>
+              <CoopSettings characters={characters} />
               <CharacterCards
                 characters={characters}
                 onGoToTab={(tab) => setActiveTab(tab)}
