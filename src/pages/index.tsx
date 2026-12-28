@@ -100,6 +100,9 @@ import { StreamerToolbar } from "@/components/streamerToolbar";
 import { StandbyScreen } from "@/components/standbyScreen";
 import { useCharacters } from "@/features/characters/useCharacters";
 import { ensureEmotionTag } from "@/features/characters/emotionPrompt";
+import { coopNote, findPartner, getCoopConfig, historyFor, speakingOrder, useCoopConfig } from "@/features/coop/coop";
+import { buildSystemPrompt, CharacterCard } from "@/features/characters/characterCard";
+import { loadCardVrmUrl } from "@/features/vrmViewer/vrmStorage";
 import { ThemeId, DEFAULT_THEME, loadTheme, applyTheme } from "@/features/theme/theme";
 import { Stage } from "@/components/stage";
 import { StageSizeId, DEFAULT_STAGE_SIZE, parseStageSize, STAGE_ELEMENT_ID } from "@/features/stage/stageConfig";
@@ -394,9 +397,109 @@ function Home() {
     [viewer, ttsConfig, koeiroParam]
   );
 
+  // ── Co-op mode ─────────────────────────────────────────────────────────────
+  const coop = useCoopConfig();
+  const partnerCard = coop.enabled && activeCard
+    ? findPartner(characters.cards, activeCard.id, coop.partnerId)
+    : undefined;
+  const partnerVrmKey = partnerCard
+    ? `${partnerCard.id}:${partnerCard.vrm.source}:${partnerCard.vrm.version}`
+    : "";
+
+  useEffect(() => {
+    if (!viewerReady || isLoading || !partnerCard) return;
+    let cancelled = false;
+    (async () => {
+      const url = partnerCard.vrm.source === "custom" ? await loadCardVrmUrl(partnerCard.id) : null;
+      if (!cancelled) viewer.loadPartner(url ?? buildUrl("/AvatarSample_B.vrm"));
+    })();
+    return () => { cancelled = true; viewer.unloadPartner(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partnerVrmKey, viewerReady, isLoading]);
+
+  const runCoop = useCallback(
+    async (text: string, main: CharacterCard, partner: CharacterCard) => {
+      setChatProcessing(true);
+      lastAiReplyRef.current = "";
+      let log: Message[] = [...chatLog, { role: "user", content: text }];
+      setChatLog(log);
+      const spoken: Promise<void>[] = [];
+
+      for (const card of speakingOrder(text, main, partner, getCoopConfig())) {
+        const isMain = card.id === main.id;
+        const other = isMain ? partner : main;
+        // The partner uses its card's LLM / TTS, borrowing any key it lacks
+        // (imported cards never contain keys).
+        let ai = aiConfig;
+        let tts = ttsConfig;
+        let voice = koeiroParam;
+        if (!isMain) {
+          const own = card.aiConfig;
+          if (own.apiKey || !getProviderMeta(own.provider).requiresKey) ai = own;
+          else if (own.provider === aiConfig.provider) ai = { ...own, apiKey: aiConfig.apiKey };
+          const merged: any = { ...card.ttsConfig };
+          for (const k of ["koeiromapKey", "elevenLabsKey", "elevenLabsKeys", "fishAudioKey"]) {
+            if (!merged[k]?.length) merged[k] = (ttsConfig as any)[k];
+          }
+          tts = merged;
+          voice = card.koeiroParam;
+        }
+
+        let full = "";
+        try {
+          const system = buildSystemPrompt(card, text) + coopNote(card.name, other.name) +
+            (hasTwitchRoleTags(text) ? TWITCH_ROLE_SYSTEM_NOTE : "");
+          const stream = await getChatResponseStream(
+            truncateHistory([{ role: "system", content: system }, ...historyFor(log, card, other, isMain)], ai.provider),
+            ai
+          );
+          const reader = stream.getReader();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) full += value;
+            }
+          } finally { reader.releaseLock(); }
+        } catch (e) {
+          console.error("[coop]", e);
+          setAssistantMessage(`${card.name} couldn't reach ${getProviderMeta(ai.provider).label} — check that card's LLM settings.`);
+          continue;
+        }
+
+        // Poll / prediction tags aren't run in co-op, only kept from being spoken.
+        const cleaned = extractAiDirective(stripAsteriskActions(full)).cleanedText.trim();
+        const talk = cleaned && textsToScreenplay([ensureEmotionTag(cleaned)], voice)[0];
+        if (!talk) continue;
+
+        const line = `${card.name}: ${stripAsteriskActions(cleaned)}`;
+        // The next character reads this now, so it can reply while this one is still talking.
+        log = [...log, { role: "assistant", content: line }];
+        const logNow = log;
+        lastAiReplyRef.current = `${lastAiReplyRef.current} ${line}`.trim();
+        spoken.push(new Promise<void>((resolve) => {
+          speakCharacter(
+            talk, viewer, tts, voice,
+            () => setAssistantMessage(`${card.name}: ${cleaned}`),
+            () => { setChatLog(logNow); resolve(); },
+            () => (isMain ? viewer.model : viewer.partner)
+          );
+        }));
+      }
+
+      await Promise.all(spoken);
+      setChatProcessing(false);
+    },
+    [chatLog, aiConfig, ttsConfig, koeiroParam, viewer]
+  );
+
   // ── Core send-chat function ────────────────────────────────────────────────
   const handleSendChat = useCallback(
     async (text: string): Promise<void> => {
+      if (partnerCard && activeCard && text?.trim()) {
+        return runCoop(text, activeCard, partnerCard);
+      }
+
       const providerMeta = getProviderMeta(aiConfig.provider);
       const needsKey = providerMeta.requiresKey;
 
@@ -524,7 +627,7 @@ function Home() {
         );
       });
     },
-    [buildPrompt, chatLog, handleSpeakAi, aiConfig, koeiroParam, twitchConfig]
+    [buildPrompt, chatLog, handleSpeakAi, aiConfig, koeiroParam, twitchConfig, partnerCard, activeCard, runCoop]
   );
 
   // ── Aika collab: Miko as a guest on Aika's stream ─────────────────────────
