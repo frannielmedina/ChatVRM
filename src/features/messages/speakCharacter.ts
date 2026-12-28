@@ -32,7 +32,8 @@ const createSpeakCharacter = () => {
     ttsConfig: TTSConfig,
     koeiroParam: { speakerX: number; speakerY: number },
     onStart?: () => void,
-    onComplete?: () => void
+    onComplete?: () => void,
+    getModel: () => Viewer["model"] = () => viewer.model
   ) => {
     const fetchPromise = prevFetchPromise.then(async () => {
       const now = Date.now();
@@ -65,7 +66,7 @@ const createSpeakCharacter = () => {
         markTtsStart();
 
         try {
-          await viewer.model?.speak(audioBuffer, screenplay);
+          await getModel()?.speak(audioBuffer, screenplay);
         } catch (e) {
           console.error("[speakCharacter] playback error", e);
         } finally {
