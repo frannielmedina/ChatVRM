@@ -29,6 +29,8 @@ export class LipSync {
 
   public async playFromArrayBuffer(buffer: ArrayBuffer, onEnded?: () => void) {
     try {
+      // A co-op partner's context is created without a click, so it may start suspended
+      if (this.audio.state === "suspended") await this.audio.resume();
       const audioBuffer = await this.audio.decodeAudioData(buffer);
       const bufferSource = this.audio.createBufferSource();
       bufferSource.buffer = audioBuffer;
