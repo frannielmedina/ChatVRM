@@ -33,6 +33,9 @@ export class Model {
   private _currentVrma?: THREE.AnimationAction;
   private _currentVrmaTag?: string;
 
+  /** The JSON pose system is global, so only the main model uses it. */
+  public usePoses = true;
+
   constructor(lookAtTargetParent: THREE.Object3D) {
     this._lookAtTargetParent = lookAtTargetParent;
     this._lipSync = new LipSync(new AudioContext());
@@ -64,7 +67,7 @@ export class Model {
 
   public unLoadVrm() {
     if (this.vrm) {
-      cancelPose(this.vrm);
+      if (this.usePoses) cancelPose(this.vrm);
       this.mixer?.stopAllAction();
       this._idle = undefined;
       this._vrmaActions.clear();
@@ -159,11 +162,11 @@ export class Model {
       } else if (isVrmaTag(screenplay.pose)) {
         // Full-body .vrma animation (runs through the mixer).
         // Not awaited so speech never waits for the file to load.
-        cancelPose(this.vrm);
+        if (this.usePoses) cancelPose(this.vrm);
         this.playVrma(screenplay.pose).catch((err) =>
           console.warn("[vrma] playback failed", err)
         );
-      } else {
+      } else if (this.usePoses) {
         // Static / 2-frame JSON pose (bone override).
         this.stopVrma();
         playPose(this.vrm, screenplay.pose);
@@ -217,7 +220,7 @@ export class Model {
     //    can't overwrite our pose bone rotations this frame.
     //    Only non-head/neck/eye bones are overridden, so blink and
     //    look-at continue working perfectly throughout.
-    if (this.vrm) {
+    if (this.vrm && this.usePoses) {
       applyPoseOverride(this.vrm);
     }
 

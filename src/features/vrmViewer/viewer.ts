@@ -16,6 +16,9 @@ import {
 export class Viewer {
   public isReady: boolean;
   public model?: Model;
+  /** Second character shown in co-op mode. */
+  public partner?: Model;
+  private readonly PARTNER_OFFSET = 0.33;
 
   private _renderer?: THREE.WebGLRenderer;
   private _clock: THREE.Clock;
@@ -101,6 +104,7 @@ export class Viewer {
       if (!this.model?.vrm) return;
       this.model.vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
       this._scene.add(this.model.vrm.scene);
+      this.placeModels();
       preloadAllVrma(); // warm the cache for /poses/*.vrma in the background
 
       const box = new THREE.Box3().setFromObject(this.model.vrm.scene);
@@ -112,6 +116,52 @@ export class Viewer {
 
       requestAnimationFrame(() => { this.resetCamera(); });
     });
+  }
+
+  public loadPartner(url: string) {
+    this.unloadPartner();
+    const model = new Model(this._camera || new THREE.Object3D());
+    model.usePoses = false;
+    this.partner = model;
+    model.loadVRM(url).then(() => {
+      if (!model.vrm) return;
+      // Replaced or switched off while loading
+      if (this.partner !== model) return model.unLoadVrm();
+      model.vrm.scene.traverse((obj) => { obj.frustumCulled = false; });
+      this._scene.add(model.vrm.scene);
+      this.placeModels();
+      this.frameDefault();
+    }).catch((e) => console.error("[coop] VRM load failed", e));
+  }
+
+  public unloadPartner() {
+    const model = this.partner;
+    this.partner = undefined;
+    if (model?.vrm) {
+      this._scene.remove(model.vrm.scene);
+      model.unLoadVrm();
+    }
+    this.placeModels();
+    this.frameDefault();
+  }
+
+  /** Side by side in co-op, centred otherwise. */
+  private placeModels() {
+    const x = this.partner ? this.PARTNER_OFFSET : 0;
+    if (this.model?.vrm) this.model.vrm.scene.position.x = -x;
+    if (this.partner?.vrm) this.partner.vrm.scene.position.x = x;
+  }
+
+  private frameDefault() {
+    if (this._isScreenShareFraming) return this.applyScreenShareFraming();
+    if (!this._camera || !this._cameraControls) return;
+    // Back the camera off until both fit, further on narrow screens.
+    const z = this.partner ? Math.max(2.2, 3.6 / this._camera.aspect) : this.DEFAULT_CAMERA_POS.z;
+    this._camera.position.set(0, this._camera.position.y, z);
+    this._cameraControls.target.x = 0;
+    this._cameraControls.target.z = 0;
+    this._cameraControls.update();
+    this.resetCamera();
   }
 
   public unloadVRM(): void {
@@ -374,7 +424,7 @@ export class Viewer {
     if (headNode) {
       const headWPos = headNode.getWorldPosition(new THREE.Vector3());
       this._camera?.position.set(this._camera.position.x, headWPos.y, this._camera.position.z);
-      this._cameraControls?.target.set(headWPos.x, headWPos.y, headWPos.z);
+      this._cameraControls?.target.set(this.partner ? 0 : headWPos.x, headWPos.y, headWPos.z);
       this._cameraControls?.update();
     }
   }
@@ -445,7 +495,8 @@ export class Viewer {
       2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(vFov) / 2) * aspect)
     );
 
-    const b = this._modelBounds;
+    const m = this._modelBounds;
+    const b = m && this.partner ? { ...m, width: m.width + this.PARTNER_OFFSET * 2 } : m;
     if (!b) {
       // No model measured yet: sensible fixed fallback.
       this._camera.position.set(0, 1.2 + this._ssShiftY, 2.4 / this._ssZoom);
@@ -509,6 +560,7 @@ export class Viewer {
     this._accum = interval > 0 ? Math.min(Math.max(this._accum - interval, 0), interval) : 0;
 
     if (this.model) this.model.update(delta);
+    this.partner?.update(delta);
     if (this._renderer && this._camera) {
       this._renderer.render(this._scene, this._camera);
       this.trackFrame(performance.now());
